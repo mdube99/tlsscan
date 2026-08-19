@@ -1,0 +1,93 @@
+# tlsscan
+
+`tlsscan` is a focused TLS configuration scanner powered by the
+[ProjectDiscovery tlsx](https://github.com/projectdiscovery/tlsx) Go library.
+It provides a readable, report-oriented view of:
+
+- accepted SSL/TLS versions
+- accepted ciphers grouped by protocol
+- weak and insecure cipher classifications
+- every accepted CBC cipher
+- certificate validity dates and expiration
+- self-signed, hostname mismatch, and system trust-store validation
+
+Interactive terminal scans print the target header immediately, show an
+in-place progress message, and then render the complete report without
+repeating any network probes. Multiple targets are scanned and reported one at
+a time so their output never interleaves; cipher probes within a target remain
+concurrent.
+
+It intentionally does not claim full `testssl.sh` feature parity or produce a
+security grade. The report only describes checks the scanner actually performs.
+TLS 1.3 cipher probing covers the three suites implemented by the bundled client
+stack; JSON and terminal output label this coverage as limited. TLS 1.3 has no
+CBC suites, so this limitation does not affect CBC exposure detection.
+
+Because the public tlsx API does not expose individual enumeration probe errors,
+the report uses **detected** rather than **supported** for protocols and ciphers.
+An absent result is not represented as proof that a server rejected a feature.
+
+## Build
+
+Go 1.25 or a Go installation with automatic toolchain selection is required.
+
+```bash
+go build -o tlsscan ./cmd/tlsscan
+```
+
+## Usage
+
+```bash
+tlsscan example.com
+tlsscan example.com:8443
+tlsscan example.com other.example.com
+tlsscan --list hosts.txt
+cat hosts.txt | tlsscan
+```
+
+Write structured JSON to stdout. JSON always uses a stable envelope containing
+`schema_version` and a `results` array, even for one target:
+
+```bash
+tlsscan --json example.com
+```
+
+Keep the terminal report and also write JSON to a file:
+
+```bash
+tlsscan --output result.json example.com
+```
+
+Show every accepted cipher rather than only CBC and other weak ciphers:
+
+```bash
+tlsscan --show-all-ciphers example.com
+```
+
+Add private trust roots:
+
+```bash
+tlsscan --ca-file internal-roots.pem internal.example.com
+```
+
+Run `tlsscan --help` for all options.
+
+Protocol rows use explicit statuses:
+
+- `SUPPORTED` in green for modern TLS versions
+- `SUPPORTED ... LEGACY` in red for SSL 3.0, TLS 1.0, and TLS 1.1
+- `UNSUPPORTED` in dim text when a version is not detected
+
+## Exit Codes
+
+| Code | Meaning |
+|---:|---|
+| 0 | Scan completed, regardless of security findings |
+| 2 | One or more targets could not be scanned completely |
+| 3 | Invalid invocation or output failure |
+
+## Privacy
+
+The scanner connects directly to supplied targets. Certificate trust uses the
+local system trust store and optional local CA files. It does not upload scan
+results or perform certificate revocation downloads.
