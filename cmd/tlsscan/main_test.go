@@ -34,4 +34,14 @@ func TestConcurrencyDefaultsAndValidation(t *testing.T) {
 	if !cfg.vulns {
 		t.Fatalf("vulns default = false, want true")
 	}
+	if cfg.showVulnCiphers {
+		t.Fatalf("showVulnCiphers default = true, want false")
+	}
+	cfg, _, err = parseFlags([]string{"--show-vuln-ciphers", "example.test"})
+	if err != nil {
+		t.Fatalf("parseFlags with --show-vuln-ciphers error = %v, want nil", err)
+	}
+	if !cfg.showVulnCiphers {
+		t.Fatalf("showVulnCiphers with --show-vuln-ciphers = false, want true")
+	}
 }

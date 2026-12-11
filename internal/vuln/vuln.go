@@ -23,12 +23,13 @@ type Evidence struct {
 
 // Finding is a single vulnerability check result.
 type Finding struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	Status   string `json:"status"`
-	Severity string `json:"severity"`
-	Detail   string `json:"detail,omitempty"`
-	CVE      string `json:"cve,omitempty"`
+	ID       string   `json:"id"`
+	Name     string   `json:"name"`
+	Status   string   `json:"status"`
+	Severity string   `json:"severity"`
+	Detail   string   `json:"detail,omitempty"`
+	Ciphers  []string `json:"ciphers,omitempty"`
+	CVE      string   `json:"cve,omitempty"`
 }
 
 const (

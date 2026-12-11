@@ -28,6 +28,7 @@ type config struct {
 	outputFile        string
 	noColor           bool
 	showAllCiphers    bool
+	showVulnCiphers   bool
 	showVersion       bool
 	vulns             bool
 }
@@ -79,7 +80,7 @@ func run(args []string) int {
 			return 3
 		}
 	} else {
-		reporter := report.NewTerminal(os.Stdout, cfg.noColor, cfg.showAllCiphers)
+		reporter := report.NewTerminal(os.Stdout, cfg.noColor, cfg.showAllCiphers, cfg.showVulnCiphers)
 		if err := reporter.Write(results); err != nil {
 			fmt.Fprintln(os.Stderr, "error writing terminal report:", err)
 			return 3
@@ -120,6 +121,7 @@ func parseFlags(args []string) (config, []string, error) {
 	flags.StringVar(&cfg.outputFile, "o", "", "also write JSON to file")
 	flags.BoolVar(&cfg.noColor, "no-color", false, "disable terminal colors")
 	flags.BoolVar(&cfg.showAllCiphers, "show-all-ciphers", false, "list every accepted cipher")
+	flags.BoolVar(&cfg.showVulnCiphers, "show-vuln-ciphers", false, "list the specific ciphers behind each vulnerable finding")
 	flags.BoolVar(&cfg.showVersion, "version", false, "show version")
 	flags.BoolVar(&cfg.vulns, "vulns", true, "run TLS vulnerability probes")
 

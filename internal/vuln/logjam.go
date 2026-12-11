@@ -65,9 +65,9 @@ func LogjamProbe(t Target, suite string, version string) (finding Finding) {
 	if log == nil || log.ServerKeyExchange == nil ||
 		log.ServerKeyExchange.DHParams == nil ||
 		log.ServerKeyExchange.DHParams.Prime == nil {
-		return logjamFinding(0)
+		return logjamFinding(0, suite)
 	}
-	return logjamFinding(log.ServerKeyExchange.DHParams.Prime.BitLen())
+	return logjamFinding(log.ServerKeyExchange.DHParams.Prime.BitLen(), suite)
 }
 
 // cipherSuiteID maps an IANA suite name to its numeric ID using the ztls
@@ -85,19 +85,28 @@ func cipherSuiteID(suite string) (uint16, bool) {
 }
 
 // logjamFinding classifies a DH modulus size. A non-positive size means
-// no DH parameters were received.
-func logjamFinding(bits int) Finding {
+// no DH parameters were received. Vulnerable findings carry the probed
+// suite in Ciphers.
+func logjamFinding(bits int, suite string) Finding {
 	const id, name, cve = "logjam", "LOGJAM", "CVE-2015-4000"
 	switch {
 	case bits <= 0:
 		return newFinding(id, name, statusNotTested, "medium",
 			"no DH parameters received", cve)
 	case bits < 1024:
-		return newFinding(id, name, statusVulnerable, "high",
+		finding := newFinding(id, name, statusVulnerable, "high",
 			fmt.Sprintf("DH modulus %d bits", bits), cve)
+		if suite != "" {
+			finding.Ciphers = []string{suite}
+		}
+		return finding
 	case bits < 2048:
-		return newFinding(id, name, statusVulnerable, "medium",
+		finding := newFinding(id, name, statusVulnerable, "medium",
 			fmt.Sprintf("DH modulus %d bits (below 2048)", bits), cve)
+		if suite != "" {
+			finding.Ciphers = []string{suite}
+		}
+		return finding
 	default:
 		return newFinding(id, name, statusNotVulnerable, "medium",
 			fmt.Sprintf("DH modulus %d bits", bits), cve)

@@ -1,6 +1,7 @@
 package vuln
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -66,6 +67,58 @@ func TestDeriveSecureBaseline(t *testing.T) {
 		if f.Status != statusNotVulnerable {
 			t.Errorf("%s status = %q on secure evidence, want not_vulnerable", f.ID, f.Status)
 		}
+		if len(f.Ciphers) != 0 {
+			t.Errorf("%s ciphers = %v on secure evidence, want none", f.ID, f.Ciphers)
+		}
+	}
+}
+
+func TestDeriveVulnerableFixtureCarriesCiphers(t *testing.T) {
+	ev := Evidence{
+		Versions: []string{"tls10", "tls12"},
+		Ciphers: map[string][]string{
+			"tls10": {"TLS_RSA_WITH_AES_128_CBC_SHA"},
+			"tls12": {
+				"TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+				"TLS_RSA_WITH_RC4_128_SHA",
+				"TLS_RSA_WITH_3DES_EDE_CBC_SHA",
+			},
+		},
+	}
+	findings := Derive(ev)
+	want := map[string]struct {
+		detail  string
+		ciphers []string
+	}{
+		"beast":     {"CBC ciphers accepted at TLS 1.0", []string{"TLS_RSA_WITH_AES_128_CBC_SHA"}},
+		"rc4":       {"RC4 ciphers accepted", []string{"TLS_RSA_WITH_RC4_128_SHA"}},
+		"sweet32":   {"64-bit block ciphers accepted", []string{"TLS_RSA_WITH_3DES_EDE_CBC_SHA"}},
+		"3des_idea": {"3DES/IDEA ciphers accepted", []string{"TLS_RSA_WITH_3DES_EDE_CBC_SHA"}},
+		"lucky13":   {"CBC ciphers accepted with TLS 1.0/1.1; statistical oracle not executed", []string{"TLS_RSA_WITH_AES_128_CBC_SHA"}},
+	}
+	for id, w := range want {
+		f := findingByID(t, findings, id)
+		if f.Status != statusVulnerable {
+			t.Errorf("%s status = %q, want vulnerable", id, f.Status)
+		}
+		if f.Detail != w.detail {
+			t.Errorf("%s detail = %q, want %q", id, f.Detail, w.detail)
+		}
+		if !slices.Equal(f.Ciphers, w.ciphers) {
+			t.Errorf("%s ciphers = %v, want %v", id, f.Ciphers, w.ciphers)
+		}
+	}
+	for _, id := range []string{"poodle_ssl", "freak", "logjam", "winshock", "null_ciphers", "anonymous"} {
+		f := findingByID(t, findings, id)
+		if f.Status != statusNotVulnerable {
+			t.Errorf("%s status = %q, want not_vulnerable", id, f.Status)
+		}
+		if len(f.Ciphers) != 0 {
+			t.Errorf("%s ciphers = %v, want none for a not-vulnerable finding", id, f.Ciphers)
+		}
+		if f.Detail != "" {
+			t.Errorf("%s detail = %q, want empty for a not-vulnerable finding", id, f.Detail)
+		}
 	}
 }
 
@@ -77,7 +130,7 @@ func TestDeriveRules(t *testing.T) {
 		mutate       func(*Evidence)
 		wantStatus   map[string]string
 		wantDetail   map[string]string // id -> exact detail, when set
-		detailHas    map[string]string // id -> substring that must appear
+		wantCiphers  map[string][]string
 		wantCVE      map[string]string
 		wantSeverity map[string]string
 	}{
@@ -88,8 +141,11 @@ func TestDeriveRules(t *testing.T) {
 				ev.Ciphers["tls10"] = []string{"TLS_RSA_WITH_AES_128_CBC_SHA"}
 			},
 			wantStatus: map[string]string{"beast": statusVulnerable, "lucky13": statusVulnerable, "poodle_ssl": statusNotVulnerable},
-			detailHas:  map[string]string{"beast": "TLS_RSA_WITH_AES_128_CBC_SHA"},
-			wantDetail: map[string]string{"lucky13": "CBC with TLS 1.0/1.1, statistical oracle not executed"},
+			wantCiphers: map[string][]string{
+				"beast":   {"TLS_RSA_WITH_AES_128_CBC_SHA"},
+				"lucky13": {"TLS_RSA_WITH_AES_128_CBC_SHA"},
+			},
+			wantDetail: map[string]string{"beast": "CBC ciphers accepted at TLS 1.0", "lucky13": "CBC ciphers accepted with TLS 1.0/1.1; statistical oracle not executed"},
 			wantCVE:    map[string]string{"beast": "CVE-2011-3389", "lucky13": "CVE-2013-0169"},
 			wantSeverity: map[string]string{
 				"beast": "medium", "lucky13": "low",
@@ -126,7 +182,8 @@ func TestDeriveRules(t *testing.T) {
 				ev.Ciphers["ssl30"] = []string{"TLS_RSA_WITH_3DES_EDE_CBC_SHA"}
 			},
 			wantStatus:   map[string]string{"poodle_ssl": statusVulnerable, "sweet32": statusVulnerable, "3des_idea": statusVulnerable},
-			detailHas:    map[string]string{"poodle_ssl": "TLS_RSA_WITH_3DES_EDE_CBC_SHA"},
+			wantCiphers:  map[string][]string{"poodle_ssl": {"TLS_RSA_WITH_3DES_EDE_CBC_SHA"}, "sweet32": {"TLS_RSA_WITH_3DES_EDE_CBC_SHA"}, "3des_idea": {"TLS_RSA_WITH_3DES_EDE_CBC_SHA"}},
+			wantDetail:   map[string]string{"poodle_ssl": "CBC ciphers accepted with SSLv3", "sweet32": "64-bit block ciphers accepted", "3des_idea": "3DES/IDEA ciphers accepted"},
 			wantCVE:      map[string]string{"poodle_ssl": "CVE-2014-3566", "sweet32": "CVE-2016-2183"},
 			wantSeverity: map[string]string{"poodle_ssl": "high"},
 		},
@@ -156,8 +213,9 @@ func TestDeriveRules(t *testing.T) {
 					"TLS_RSA_WITH_CAMELLIA_128_CBC_SHA",
 				)
 			},
-			wantStatus: map[string]string{"sweet32": statusVulnerable, "3des_idea": statusVulnerable},
-			detailHas:  map[string]string{"sweet32": "TLS_RSA_WITH_DES_CBC_SHA", "3des_idea": "TLS_RSA_WITH_IDEA_CBC_SHA"},
+			wantStatus:  map[string]string{"sweet32": statusVulnerable, "3des_idea": statusVulnerable},
+			wantCiphers: map[string][]string{"sweet32": {"TLS_RSA_WITH_DES_CBC_SHA", "TLS_RSA_WITH_IDEA_CBC_SHA", "TLS_RSA_WITH_RC2_CBC_40_MD5"}, "3des_idea": {"TLS_RSA_WITH_IDEA_CBC_SHA"}},
+			wantDetail:  map[string]string{"sweet32": "64-bit block ciphers accepted", "3des_idea": "3DES/IDEA ciphers accepted"},
 		},
 		{
 			name: "sweet32 negative for AES and CAMELLIA CBC",
@@ -176,6 +234,8 @@ func TestDeriveRules(t *testing.T) {
 				ev.Ciphers["tls12"] = append(ev.Ciphers["tls12"], "TLS_RSA_WITH_RC4_128_SHA")
 			},
 			wantStatus:   map[string]string{"rc4": statusVulnerable, "sweet32": statusNotVulnerable},
+			wantCiphers:  map[string][]string{"rc4": {"TLS_RSA_WITH_RC4_128_SHA"}},
+			wantDetail:   map[string]string{"rc4": "RC4 ciphers accepted"},
 			wantCVE:      map[string]string{"rc4": "CVE-2013-2566"},
 			wantSeverity: map[string]string{"rc4": "high"},
 		},
@@ -233,7 +293,8 @@ func TestDeriveRules(t *testing.T) {
 			},
 			wantStatus:   map[string]string{"anonymous": statusVulnerable},
 			wantSeverity: map[string]string{"anonymous": "high"},
-			detailHas:    map[string]string{"anonymous": "TLS_DH_anon_WITH_AES_128_CBC_SHA"},
+			wantCiphers:  map[string][]string{"anonymous": {"TLS_DH_anon_WITH_AES_128_CBC_SHA", "TLS_ECDH_anon_WITH_AES_128_CBC_SHA"}},
+			wantDetail:   map[string]string{"anonymous": "anonymous ciphers accepted"},
 		},
 		{
 			name: "anonymous negative for DH RSA",
@@ -248,8 +309,9 @@ func TestDeriveRules(t *testing.T) {
 				ev.Versions = append(ev.Versions, "tls11")
 				ev.Ciphers["tls11"] = []string{cbcTLS12}
 			},
-			wantStatus: map[string]string{"lucky13": statusVulnerable, "beast": statusNotVulnerable},
-			wantDetail: map[string]string{"lucky13": "CBC with TLS 1.0/1.1, statistical oracle not executed"},
+			wantStatus:  map[string]string{"lucky13": statusVulnerable, "beast": statusNotVulnerable},
+			wantCiphers: map[string][]string{"lucky13": {cbcTLS12}},
+			wantDetail:  map[string]string{"lucky13": "CBC ciphers accepted with TLS 1.0/1.1; statistical oracle not executed"},
 		},
 		{
 			name: "lucky13 negative CBC only at tls12",
@@ -278,6 +340,9 @@ func TestDeriveRules(t *testing.T) {
 				if f.Status != want {
 					t.Errorf("%s status = %q, want %q (evidence %+v)", id, f.Status, want, ev)
 				}
+				if want == statusNotVulnerable && len(f.Ciphers) != 0 {
+					t.Errorf("%s ciphers = %v, want none for a not-vulnerable finding", id, f.Ciphers)
+				}
 			}
 			for id, want := range tc.wantDetail {
 				f := findingByID(t, findings, id)
@@ -285,10 +350,10 @@ func TestDeriveRules(t *testing.T) {
 					t.Errorf("%s detail = %q, want %q", id, f.Detail, want)
 				}
 			}
-			for id, want := range tc.detailHas {
+			for id, want := range tc.wantCiphers {
 				f := findingByID(t, findings, id)
-				if !strings.Contains(f.Detail, want) {
-					t.Errorf("%s detail = %q, want substring %q", id, f.Detail, want)
+				if !slices.Equal(f.Ciphers, want) {
+					t.Errorf("%s ciphers = %v, want %v", id, f.Ciphers, want)
 				}
 			}
 			for id, want := range tc.wantCVE {

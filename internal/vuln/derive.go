@@ -12,9 +12,23 @@ var canonicalVersionOrder = []string{"ssl30", "tls10", "tls11", "tls12", "tls13"
 func Derive(ev Evidence) []Finding {
 	versions, ciphers := normalizeEvidence(ev)
 
+	cipherSummaries := map[string]string{
+		"beast":        "CBC ciphers accepted at TLS 1.0",
+		"poodle_ssl":   "CBC ciphers accepted with SSLv3",
+		"sweet32":      "64-bit block ciphers accepted",
+		"rc4":          "RC4 ciphers accepted",
+		"freak":        "RSA export ciphers accepted",
+		"logjam":       "DHE export ciphers accepted",
+		"winshock":     "RSA export ciphers accepted at TLS 1.0",
+		"null_ciphers": "NULL ciphers accepted",
+		"anonymous":    "anonymous ciphers accepted",
+		"3des_idea":    "3DES/IDEA ciphers accepted",
+	}
 	cipherFinding := func(id, name, severity, cve string, matched []string) Finding {
 		if len(matched) > 0 {
-			return newFinding(id, name, statusVulnerable, severity, strings.Join(matched, ", "), cve)
+			finding := newFinding(id, name, statusVulnerable, severity, cipherSummaries[id], cve)
+			finding.Ciphers = append([]string(nil), matched...)
+			return finding
 		}
 		return newFinding(id, name, statusNotVulnerable, severity, "", cve)
 	}
@@ -64,9 +78,11 @@ func Derive(ev Evidence) []Finding {
 		})),
 	}
 
-	if lucky13Matched(ciphers) {
-		findings = append(findings, newFinding("lucky13", "LUCKY13", statusVulnerable, "low",
-			"CBC with TLS 1.0/1.1, statistical oracle not executed", "CVE-2013-0169"))
+	if matched := lucky13Ciphers(ciphers); len(matched) > 0 {
+		finding := newFinding("lucky13", "LUCKY13", statusVulnerable, "low",
+			"CBC ciphers accepted with TLS 1.0/1.1; statistical oracle not executed", "CVE-2013-0169")
+		finding.Ciphers = matched
+		findings = append(findings, finding)
 	} else {
 		findings = append(findings, newFinding("lucky13", "LUCKY13", statusNotVulnerable, "low", "", "CVE-2013-0169"))
 	}
@@ -128,9 +144,22 @@ func matchedSuites(names []string, pred func(string) bool) []string {
 	return matched
 }
 
-func lucky13Matched(ciphers map[string][]string) bool {
-	return len(matchedSuites(ciphers["tls10"], isCBC)) > 0 ||
-		len(matchedSuites(ciphers["tls11"], isCBC)) > 0
+// lucky13Ciphers returns CBC ciphers accepted at TLS 1.0 or TLS 1.1,
+// deduplicated and ordered by version (tls10 before tls11) then name.
+func lucky13Ciphers(ciphers map[string][]string) []string {
+	var matched []string
+	seen := make(map[string]bool)
+	for _, version := range []string{"tls10", "tls11"} {
+		names := matchedSuites(ciphers[version], isCBC)
+		sort.Strings(names)
+		for _, name := range names {
+			if !seen[name] {
+				seen[name] = true
+				matched = append(matched, name)
+			}
+		}
+	}
+	return matched
 }
 
 // isCBC reports whether an IANA suite name uses CBC-mode encryption.

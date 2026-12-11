@@ -14,7 +14,7 @@ import (
 
 func TestTerminalReportWithoutColor(t *testing.T) {
 	var output bytes.Buffer
-	reporter := NewTerminal(&output, true, false)
+	reporter := NewTerminal(&output, true, false, false)
 	if err := reporter.Write([]scan.Result{{
 		SchemaVersion:     "1.0",
 		Target:            scan.Target{Host: "example.test", Port: "443", SNI: "example.test"},
@@ -66,7 +66,7 @@ func TestTerminalReportWithoutColor(t *testing.T) {
 
 func TestTerminalReportVulnerabilities(t *testing.T) {
 	var output bytes.Buffer
-	reporter := NewTerminal(&output, true, false)
+	reporter := NewTerminal(&output, true, false, false)
 	if err := reporter.Write([]scan.Result{{
 		SchemaVersion:     "1.0",
 		Target:            scan.Target{Host: "example.test", Port: "443", SNI: "example.test"},
@@ -115,9 +115,63 @@ func TestTerminalReportVulnerabilities(t *testing.T) {
 	}
 }
 
+func TestTerminalReportVulnCiphersToggle(t *testing.T) {
+	render := func(t *testing.T, showVulnCiphers bool) string {
+		t.Helper()
+		var output bytes.Buffer
+		reporter := NewTerminal(&output, true, false, showVulnCiphers)
+		if err := reporter.Write([]scan.Result{{
+			SchemaVersion:     "1.0",
+			Target:            scan.Target{Host: "example.test", Port: "443", SNI: "example.test"},
+			IP:                "192.0.2.1",
+			NegotiatedVersion: "TLS 1.2",
+			NegotiatedCipher:  "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+			Protocols: []scan.Protocol{
+				{Name: "TLS 1.2", Detected: true, CipherCoverage: "observed"},
+			},
+			Certificate: &scan.Certificate{
+				Subject: "CN=example.test", Issuer: "CN=Test Root", NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), Trusted: true,
+			},
+			Vulnerabilities: []vuln.Finding{
+				{ID: "beast", Name: "BEAST", Status: "vulnerable", Severity: "medium", Detail: "CBC ciphers accepted at TLS 1.0", CVE: "CVE-2011-3389", Ciphers: []string{"TLS_RSA_WITH_AES_128_CBC_SHA", "TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA"}},
+				{ID: "rc4", Name: "RC4", Status: "not_vulnerable", Severity: "high", CVE: "CVE-2013-2566"},
+			},
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		return output.String()
+	}
+
+	got := render(t, true)
+	for _, want := range []string{
+		"         - TLS_RSA_WITH_AES_128_CBC_SHA",
+		"         - TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("show-vuln-ciphers output missing %q:\n%s", want, got)
+		}
+	}
+	beastIndex := strings.Index(got, "BEAST")
+	cipherIndex := strings.Index(got, "         - TLS_RSA_WITH_AES_128_CBC_SHA")
+	rc4Index := strings.Index(got, "RC4")
+	if !(beastIndex < cipherIndex && cipherIndex < rc4Index) {
+		t.Fatalf("vuln ciphers are not listed under the BEAST finding:\n%s", got)
+	}
+
+	got = render(t, false)
+	for _, unwanted := range []string{"TLS_RSA_WITH_AES_128_CBC_SHA", "TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA"} {
+		if strings.Contains(got, unwanted) {
+			t.Fatalf("output without show-vuln-ciphers contains %q:\n%s", unwanted, got)
+		}
+	}
+	if !strings.Contains(got, "BEAST") || !strings.Contains(got, "CBC ciphers accepted at TLS 1.0") {
+		t.Fatalf("output without show-vuln-ciphers is missing the BEAST finding:\n%s", got)
+	}
+}
+
 func TestInteractiveReportShowsAndClearsProgress(t *testing.T) {
 	var output bytes.Buffer
-	reporter := NewTerminal(&output, true, false)
+	reporter := NewTerminal(&output, true, false, false)
 	reporter.interactive = true
 	if err := reporter.Begin(scan.Target{Host: "example.test", Port: "443"}); err != nil {
 		t.Fatal(err)
@@ -146,7 +200,7 @@ func TestCharacterDeviceIsNotAssumedToBeTerminal(t *testing.T) {
 
 func TestTerminalSerializesTargets(t *testing.T) {
 	var output bytes.Buffer
-	reporter := NewTerminal(&output, true, false)
+	reporter := NewTerminal(&output, true, false, false)
 	results := []scan.Result{
 		{Target: scan.Target{Host: "one.test", Port: "443"}, Error: "first"},
 		{Target: scan.Target{Host: "two.test", Port: "8443"}, Error: "second"},
@@ -165,7 +219,7 @@ func TestTerminalSerializesTargets(t *testing.T) {
 }
 
 func TestTerminalReportPropagatesWriteFailure(t *testing.T) {
-	reporter := NewTerminal(failingWriter{}, true, false)
+	reporter := NewTerminal(failingWriter{}, true, false, false)
 	if err := reporter.Write([]scan.Result{{Target: scan.Target{Host: "example.test", Port: "443"}}}); err == nil {
 		t.Fatal("expected write failure")
 	}

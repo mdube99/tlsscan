@@ -63,6 +63,13 @@ Show every accepted cipher rather than only CBC and other weak ciphers:
 tlsscan --show-all-ciphers example.com
 ```
 
+List the specific ciphers behind each vulnerable finding under the
+finding in the terminal `VULNERABILITIES` section:
+
+```bash
+tlsscan --show-vuln-ciphers example.com
+```
+
 Add private trust roots:
 
 ```bash
@@ -96,6 +103,14 @@ actually performs.
 
 Disable vulnerability probing with `--vulns=false` to restore the
 previous output without a `vulnerabilities` field or section.
+
+JSON `vulnerabilities[]` entries for cipher-based findings include a
+structured `ciphers` array naming the specific cipher suites behind
+each finding (for example BEAST, RC4, SWEET32, and 3DES/IDEA), intended
+for use in client reports. Each finding's `detail` is a short human
+summary; the `ciphers` array carries the exact suite names. JSON always
+carries the structured ciphers — `--show-vuln-ciphers` only controls
+whether the terminal report also lists them under each finding.
 
 ## Performance
 
