@@ -27,23 +27,21 @@ const (
 )
 
 type Terminal struct {
-	writer          *trackingWriter
-	color           bool
-	interactive     bool
-	showAllCiphers  bool
-	showVulnCiphers bool
-	progressActive  bool
-	started         bool
+	writer         *trackingWriter
+	color          bool
+	interactive    bool
+	showAllCiphers bool
+	progressActive bool
+	started        bool
 }
 
-func NewTerminal(writer io.Writer, noColor, showAllCiphers, showVulnCiphers bool) *Terminal {
+func NewTerminal(writer io.Writer, noColor, showAllCiphers bool) *Terminal {
 	interactive := isTerminal(writer)
 	return &Terminal{
-		writer:          &trackingWriter{writer: writer},
-		color:           !noColor && os.Getenv("NO_COLOR") == "" && interactive,
-		interactive:     interactive,
-		showAllCiphers:  showAllCiphers,
-		showVulnCiphers: showVulnCiphers,
+		writer:         &trackingWriter{writer: writer},
+		color:          !noColor && os.Getenv("NO_COLOR") == "" && interactive,
+		interactive:    interactive,
+		showAllCiphers: showAllCiphers,
 	}
 }
 
@@ -311,10 +309,8 @@ func (terminal *Terminal) vulnRow(finding vuln.Finding) {
 		detail = ": " + finding.Detail
 	}
 	fmt.Fprintf(terminal.writer, "%s %s%s\n", formatted, finding.Name, detail)
-	if terminal.showVulnCiphers {
-		for _, cipher := range finding.Ciphers {
-			fmt.Fprintf(terminal.writer, "%s         - %s%s\n", terminal.style(dim), cipher, terminal.style(reset))
-		}
+	for _, cipher := range finding.Ciphers {
+		fmt.Fprintf(terminal.writer, "%s         - %s%s\n", terminal.style(dim), cipher, terminal.style(reset))
 	}
 }
 
