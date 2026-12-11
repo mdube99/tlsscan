@@ -31,6 +31,33 @@ const (
 
 var cipherHandshake = handshakeCipherSet
 
+const (
+	speculativeLogjamSuite   = "TLS_DHE_RSA_WITH_AES_128_CBC_SHA"
+	speculativeLogjamVersion = "tls12"
+)
+
+// cipherAllowedAtVersion reports whether a suite can be negotiated at the
+// given protocol version. TLS 1.2-only constructions (SHA-256/384 PRFs,
+// AEAD modes, ChaCha20) and TLS 1.3 suites are not offered as individual
+// curated probes at older versions; they remain in the adaptive set.
+func cipherAllowedAtVersion(name, version string) bool {
+	switch version {
+	case "ssl30", "tls10", "tls11":
+	default:
+		return true
+	}
+	upper := strings.ToUpper(name)
+	if strings.HasPrefix(upper, "TLS_AES_") || strings.HasPrefix(upper, "TLS_CHACHA20_") {
+		return false
+	}
+	for _, marker := range []string{"GCM", "CCM", "CHACHA20", "SHA256", "SHA384"} {
+		if strings.Contains(upper, marker) {
+			return false
+		}
+	}
+	return true
+}
+
 var extraCuratedCipherNames = map[string]struct{}{
 	"TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA384":   {},
 	"TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA384":     {},
@@ -45,6 +72,7 @@ var extraCuratedCipherNames = map[string]struct{}{
 	"TLS_RSA_WITH_3DES_EDE_CBC_SHA":             {},
 	"TLS_ECDHE_RSA_WITH_3DES_EDE_CBC_SHA":       {},
 	"TLS_ECDHE_ECDSA_WITH_3DES_EDE_CBC_SHA":     {},
+	"TLS_RSA_WITH_RC4_128_MD5":                  {},
 	"TLS_RSA_WITH_RC4_128_SHA":                  {},
 	"TLS_ECDHE_RSA_WITH_RC4_128_SHA":            {},
 	"TLS_ECDHE_ECDSA_WITH_RC4_128_SHA":          {},
@@ -86,9 +114,16 @@ func (e *engine) scanTarget(target Target) Result {
 	// targets concurrently), so the target is passed through locally.
 	var raw *vuln.RawScan
 	var vulnTarget vuln.Target
+	var logjamSpecCh chan vuln.Finding
 	if e.options.VulnScan {
 		vulnTarget = vuln.Target{Host: target.Host, IP: ip, Port: target.Port, SNI: target.SNI, Timeout: e.options.Timeout}
 		raw = vuln.StartRaw(vulnTarget)
+		// Probe a common DHE suite now so the (slow) DH-parameter check
+		// overlaps the TLS scan instead of running after it.
+		logjamSpecCh = make(chan vuln.Finding, 1)
+		go func() {
+			logjamSpecCh <- vuln.LogjamProbe(vulnTarget, speculativeLogjamSuite, speculativeLogjamVersion)
+		}()
 	}
 
 	ctlsCh := make(chan baseOutcome, 1)
@@ -261,14 +296,6 @@ func (e *engine) scanTarget(target Target) Result {
 	if raw != nil {
 		evidence := vuln.Evidence{Versions: detected, Ciphers: ciphersByVersion}
 
-		var logjamCh chan vuln.Finding
-		if suite, version, ok := strongestDHESuite(ciphersByVersion); ok {
-			logjamCh = make(chan vuln.Finding, 1)
-			go func(suite, version string) {
-				logjamCh <- vuln.LogjamProbe(vulnTarget, suite, version)
-			}(suite, version)
-		}
-
 		derived := vuln.Derive(evidence)
 		rawFindings := raw.Wait()
 
@@ -279,10 +306,16 @@ func (e *engine) scanTarget(target Target) Result {
 			hasFallback = true
 		}
 
-		var logjam vuln.Finding
-		if logjamCh != nil {
-			logjam = <-logjamCh
-		} else {
+		logjam := <-logjamSpecCh
+		gotLogjam := logjam.Status != "not_tested"
+		if !gotLogjam {
+			if suite, version, ok := strongestDHESuite(ciphersByVersion); ok &&
+				(suite != speculativeLogjamSuite || version != speculativeLogjamVersion) {
+				logjam = vuln.LogjamProbe(vulnTarget, suite, version)
+				gotLogjam = logjam.Status != "not_tested"
+			}
+		}
+		if !gotLogjam {
 			logjam = vuln.Finding{
 				ID:       "logjam",
 				Name:     "LOGJAM",
@@ -516,9 +549,12 @@ func (e *engine) enumerateCiphers(target Target, ip, version string) []string {
 		if id == scsvRenegotiation || id == scsvFallback {
 			continue
 		}
-		if _, curated := curatedSet[id]; curated {
+		if _, curated := curatedSet[id]; curated && cipherAllowedAtVersion(nameByID[id], version) {
 			curatedIDs = append(curatedIDs, id)
 		} else {
+			// Suites that cannot be negotiated at this protocol version stay
+			// in the adaptive set: one extra ClientHello proves them absent,
+			// and they are still found if a non-compliant server accepts one.
 			remainingIDs = append(remainingIDs, id)
 		}
 	}
