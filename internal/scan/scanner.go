@@ -2,14 +2,15 @@ package scan
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net"
 	"sync"
 	"time"
 
-	"github.com/projectdiscovery/tlsx/pkg/tlsx"
+	"github.com/projectdiscovery/fastdialer/fastdialer"
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/clients"
+	ctls "github.com/projectdiscovery/tlsx/pkg/tlsx/tls"
+	ztls "github.com/projectdiscovery/tlsx/pkg/tlsx/ztls"
 )
 
 type Options struct {
@@ -19,117 +20,160 @@ type Options struct {
 	CAFile            string
 }
 
-type job struct {
-	index  int
-	target Target
+type resolvedAddress struct {
+	ip  string
+	err error
 }
 
-type completed struct {
-	index  int
-	result Result
+type engine struct {
+	options     Options
+	ctls        clients.Implementation
+	ztls        clients.Implementation
+	ztlsVersion clients.Implementation
+	ctlsErr     error
+	ztlsErr     error
+	sem         chan struct{}
+	resolved    map[string]resolvedAddress
 }
 
 func Run(targets []Target, options Options) []Result {
-	workerCount := min(options.Concurrency, len(targets))
-	jobs := make(chan job)
-	results := make(chan completed, len(targets))
+	if len(targets) == 0 {
+		return make([]Result, 0)
+	}
 
+	workerCount := options.Concurrency
+	if workerCount < 1 {
+		workerCount = 1
+	}
+	if workerCount > len(targets) {
+		workerCount = len(targets)
+	}
+
+	eng := &engine{
+		options: options,
+		sem:     make(chan struct{}, connectionLimit(options, len(targets))),
+	}
+
+	dialer, dialerErr := fastdialer.NewDialer(fastdialer.DefaultOptions)
+	if dialerErr != nil {
+		eng.ctlsErr = dialerErr
+		eng.ztlsErr = dialerErr
+	} else {
+		defer dialer.Close()
+		eng.ctls, eng.ctlsErr = newBackendClient("ctls", dialer, options, false)
+		eng.ztls, eng.ztlsErr = newBackendClient("ztls", dialer, options, false)
+		eng.ztlsVersion, _ = newBackendClient("ztls", dialer, options, true)
+	}
+
+	eng.resolved = preResolve(targets, options.Timeout)
+
+	results := make([]Result, len(targets))
+	jobs := make(chan int)
 	var workers sync.WaitGroup
 	workers.Add(workerCount)
 	for range workerCount {
 		go func() {
 			defer workers.Done()
-			runWorker(jobs, results, options)
+			for index := range jobs {
+				results[index] = eng.scanTarget(targets[index])
+			}
 		}()
 	}
-
-	go func() {
-		for index, target := range targets {
-			jobs <- job{index: index, target: target}
-		}
-		close(jobs)
-		workers.Wait()
-		close(results)
-	}()
-
-	ordered := make([]Result, len(targets))
-	for item := range results {
-		ordered[item.index] = item.result
+	for index := range targets {
+		jobs <- index
 	}
-	return ordered
+	close(jobs)
+	workers.Wait()
+	return results
 }
 
-func runWorker(jobs <-chan job, results chan<- completed, options Options) {
-	ctlsOptions, ctlsService, ctlsServiceErr := newService("ctls", options)
-	ztlsOptions, ztlsService, ztlsServiceErr := newService("ztls", options)
-	defer closeDialer(ctlsOptions)
-	defer closeDialer(ztlsOptions)
-
-	for item := range jobs {
-		if ctlsServiceErr != nil && ztlsServiceErr != nil {
-			results <- completed{index: item.index, result: failedResult(item.target, errors.Join(ctlsServiceErr, ztlsServiceErr), 0)}
-			continue
-		}
-		started := time.Now()
-		resolvedIP, err := resolveTarget(item.target, options.Timeout)
-		if err != nil {
-			results <- completed{index: item.index, result: failedResult(item.target, err, time.Since(started))}
-			continue
-		}
-		connectOptions := clients.ConnectOptions{SNI: item.target.SNI}
-		var ctlsResponse, ztlsResponse *clients.Response
-		var ctlsErr, ztlsErr error
-		if ctlsService != nil {
-			ctlsResponse, ctlsErr = ctlsService.ConnectWithOptions(item.target.Host, resolvedIP, item.target.Port, connectOptions)
-			if ctlsErr != nil || ctlsResponse == nil || !ctlsResponse.ProbeStatus {
-				ctlsResponse = nil
-			}
-		}
-		if ztlsService != nil {
-			ztlsResponse, ztlsErr = ztlsService.ConnectWithOptions(item.target.Host, resolvedIP, item.target.Port, connectOptions)
-			if ztlsErr != nil || ztlsResponse == nil || !ztlsResponse.ProbeStatus {
-				ztlsResponse = nil
-			}
-		}
-		response := mergeResponses(ctlsResponse, ztlsResponse)
-		if response == nil {
-			duration := time.Since(started)
-			err := errors.Join(ctlsErr, ztlsErr)
-			if err == nil {
-				err = fmt.Errorf("tlsx returned no response")
-			}
-			results <- completed{index: item.index, result: failedResult(item.target, err, duration)}
-			continue
-		}
-		if containsString(response.VersionEnum, "tls13") {
-			if ciphers := probeTLS13Ciphers(item.target, resolvedIP, options.Timeout); len(ciphers) > 0 {
-				response.TlsCiphers = append(response.TlsCiphers, clients.TlsCiphers{
-					Version: "tls13",
-					Ciphers: clients.CipherTypes{Secure: ciphers},
-				})
-			}
-		}
-		duration := time.Since(started)
-		results <- completed{index: item.index, result: analyze(item.target, response, options.CAFile, duration)}
+func connectionLimit(options Options, targetCount int) int {
+	conc := options.Concurrency
+	if conc < 0 {
+		conc = 0
 	}
+	if conc > targetCount {
+		conc = targetCount
+	}
+	limit := options.CipherConcurrency * conc
+	if limit < 256 {
+		return 256
+	}
+	if limit > 4096 {
+		return 4096
+	}
+	return limit
 }
 
-func newService(mode string, options Options) (*clients.Options, *tlsx.Service, error) {
+func newBackendClient(mode string, dialer *fastdialer.Dialer, options Options, certsOnly bool) (clients.Implementation, error) {
+	timeoutSeconds := int(options.Timeout.Seconds())
+	if timeoutSeconds < 1 {
+		timeoutSeconds = 1
+	}
 	clientOptions := &clients.Options{
+		Fastdialer:        dialer,
 		ScanMode:          mode,
 		Retries:           1,
-		Timeout:           int(options.Timeout.Seconds()),
-		CipherConcurrency: options.CipherConcurrency,
+		Timeout:           timeoutSeconds,
+		CipherConcurrency: 1,
 		ProbeStatus:       true,
-		TlsVersionsEnum:   true,
-		TlsCiphersEnum:    true,
-		TLsCipherLevel:    []string{"all"},
 		Cert:              true,
 		TLSChain:          true,
 		ScanAllIPs:        true,
+		CertsOnly:         certsOnly,
 	}
-	service, err := tlsx.New(clientOptions)
-	return clientOptions, service, err
+	if mode == "ctls" {
+		client, err := ctls.New(clientOptions)
+		if err != nil {
+			return nil, err
+		}
+		return client, nil
+	}
+	client, err := ztls.New(clientOptions)
+	if err != nil {
+		return nil, err
+	}
+	return client, nil
+}
+
+func preResolve(targets []Target, timeout time.Duration) map[string]resolvedAddress {
+	seen := make(map[string]struct{}, len(targets))
+	hosts := make([]string, 0, len(targets))
+	for _, target := range targets {
+		if _, exists := seen[target.Host]; exists {
+			continue
+		}
+		seen[target.Host] = struct{}{}
+		hosts = append(hosts, target.Host)
+	}
+
+	resolved := make(map[string]resolvedAddress, len(hosts))
+	if len(hosts) == 0 {
+		return resolved
+	}
+
+	workerCount := min(64, len(hosts))
+	jobs := make(chan string)
+	var workers sync.WaitGroup
+	var mu sync.Mutex
+	workers.Add(workerCount)
+	for range workerCount {
+		go func() {
+			defer workers.Done()
+			for host := range jobs {
+				ip, err := resolveTarget(Target{Host: host}, timeout)
+				mu.Lock()
+				resolved[host] = resolvedAddress{ip: ip, err: err}
+				mu.Unlock()
+			}
+		}()
+	}
+	for _, host := range hosts {
+		jobs <- host
+	}
+	close(jobs)
+	workers.Wait()
+	return resolved
 }
 
 func resolveTarget(target Target, timeout time.Duration) (string, error) {
@@ -151,39 +195,6 @@ func resolveTarget(target Target, timeout time.Duration) (string, error) {
 		return addresses[0].IP.String(), nil
 	}
 	return "", fmt.Errorf("resolve target: no addresses returned")
-}
-
-func closeDialer(options *clients.Options) {
-	if options != nil && options.Fastdialer != nil {
-		options.Fastdialer.Close()
-	}
-}
-
-func mergeResponses(primary, legacy *clients.Response) *clients.Response {
-	if primary == nil {
-		return legacy
-	}
-	if legacy == nil {
-		return primary
-	}
-	primary.VersionEnum = appendUnique(primary.VersionEnum, legacy.VersionEnum...)
-	primary.TlsCiphers = append(primary.TlsCiphers, legacy.TlsCiphers...)
-	return primary
-}
-
-func appendUnique(values []string, additions ...string) []string {
-	seen := make(map[string]struct{}, len(values)+len(additions))
-	for _, value := range values {
-		seen[value] = struct{}{}
-	}
-	for _, value := range additions {
-		if _, exists := seen[value]; exists {
-			continue
-		}
-		seen[value] = struct{}{}
-		values = append(values, value)
-	}
-	return values
 }
 
 func containsString(values []string, wanted string) bool {

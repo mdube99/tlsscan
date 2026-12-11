@@ -11,11 +11,10 @@ It provides a readable, report-oriented view of:
 - certificate validity dates and expiration
 - self-signed, hostname mismatch, and system trust-store validation
 
-Interactive terminal scans print the target header immediately, show an
-in-place progress message, and then render the complete report without
-repeating any network probes. Multiple targets are scanned and reported one at
-a time so their output never interleaves; cipher probes within a target remain
-concurrent.
+Targets are scanned concurrently (16 at a time by default; see
+`--concurrency`), and cipher probes within a target also run concurrently.
+Reports are still emitted one at a time, in input order, so their output
+never interleaves.
 
 It intentionally does not claim full `testssl.sh` feature parity or produce a
 security grade. The report only describes checks the scanner actually performs.
@@ -77,6 +76,19 @@ Protocol rows use explicit statuses:
 - `SUPPORTED` in green for modern TLS versions
 - `SUPPORTED ... LEGACY` in red for SSL 3.0, TLS 1.0, and TLS 1.1
 - `UNSUPPORTED` in dim text when a version is not detected
+
+## Performance
+
+- `--concurrency` (default 16): targets scanned in parallel.
+- `--cipher-concurrency` (default 200): maximum concurrent cipher probes per
+  target.
+
+Cipher discovery first probes the common suites concurrently, then offers the
+server the remaining suite space and records the suite it selects, repeating
+until no remaining suite is accepted. This finds the same accepted set as
+probing every suite individually, but usually needs one or two handshakes
+instead of hundreds. Adjust the concurrency flags for large target lists or
+constrained networks and bandwidth.
 
 ## Exit Codes
 

@@ -26,6 +26,15 @@ var protocolOrder = []struct {
 }
 
 func analyze(target Target, response *clients.Response, caFile string, duration time.Duration) Result {
+	var certificate *Certificate
+	var certificateErr error
+	if response.CertificateResponse != nil {
+		certificate, certificateErr = analyzeCertificate(target, response, caFile, time.Now())
+	}
+	return assemble(target, response, certificate, certificateErr, duration)
+}
+
+func assemble(target Target, response *clients.Response, certificate *Certificate, certificateErr error, duration time.Duration) Result {
 	result := Result{
 		SchemaVersion:     "1.0",
 		Target:            target,
@@ -124,9 +133,8 @@ func analyze(target Target, response *clients.Response, caFile string, duration 
 	}
 
 	if response.CertificateResponse != nil {
-		certificate, err := analyzeCertificate(target, response, caFile, time.Now())
-		if err != nil {
-			result.Error = "certificate analysis failed: " + err.Error()
+		if certificateErr != nil {
+			result.Error = "certificate analysis failed: " + certificateErr.Error()
 		} else {
 			result.Certificate = certificate
 			if certificate.Expired || certificate.NotYetValid || certificate.SelfSigned || certificate.HostnameMismatch || !certificate.Trusted {

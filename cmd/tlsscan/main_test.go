@@ -16,3 +16,19 @@ func TestInvalidPortFails(t *testing.T) {
 		t.Fatalf("invalid port exit code = %d, want 3", code)
 	}
 }
+
+func TestConcurrencyDefaultsAndValidation(t *testing.T) {
+	if code := run([]string{"--concurrency", "0", "example.test"}); code != 3 {
+		t.Fatalf("invalid concurrency exit code = %d, want 3", code)
+	}
+	cfg, _, err := parseFlags([]string{"example.test"})
+	if err != nil {
+		t.Fatalf("parseFlags error = %v, want nil", err)
+	}
+	if cfg.concurrency != 16 {
+		t.Fatalf("concurrency = %d, want 16", cfg.concurrency)
+	}
+	if cfg.cipherConcurrency != 200 {
+		t.Fatalf("cipher concurrency = %d, want 200", cfg.cipherConcurrency)
+	}
+}

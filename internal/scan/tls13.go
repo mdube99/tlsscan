@@ -15,6 +15,8 @@ var tls13CipherSuites = []uint16{
 	utls.TLS_CHACHA20_POLY1305_SHA256,
 }
 
+var tls13CipherProbe = probeTLS13Cipher
+
 func probeTLS13Ciphers(target Target, ip string, timeout time.Duration) []string {
 	var (
 		mutex     sync.Mutex
@@ -25,7 +27,11 @@ func probeTLS13Ciphers(target Target, ip string, timeout time.Duration) []string
 		waitGroup.Add(1)
 		go func() {
 			defer waitGroup.Done()
-			if probeTLS13Cipher(target, ip, suite, timeout) {
+			acceptedSuite, err := tls13CipherProbe(target, ip, suite, timeout)
+			if !acceptedSuite && err != nil && isTransientCipherError(err) {
+				acceptedSuite, err = tls13CipherProbe(target, ip, suite, timeout)
+			}
+			if acceptedSuite {
 				mutex.Lock()
 				accepted = append(accepted, utls.CipherSuiteName(suite))
 				mutex.Unlock()
@@ -36,14 +42,14 @@ func probeTLS13Ciphers(target Target, ip string, timeout time.Duration) []string
 	return accepted
 }
 
-func probeTLS13Cipher(target Target, ip string, suite uint16, timeout time.Duration) bool {
+func probeTLS13Cipher(target Target, ip string, suite uint16, timeout time.Duration) (bool, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
 	dialer := net.Dialer{Timeout: timeout}
 	connection, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(ip, target.Port))
 	if err != nil {
-		return false
+		return false, err
 	}
 	defer connection.Close()
 
@@ -56,7 +62,7 @@ func probeTLS13Cipher(target Target, ip string, suite uint16, timeout time.Durat
 	client := utls.UClient(connection, config, utls.HelloCustom)
 	spec, err := utls.UTLSIdToSpec(utls.HelloChrome_Auto)
 	if err != nil {
-		return false
+		return false, err
 	}
 	spec.CipherSuites = []uint16{suite}
 	for _, extension := range spec.Extensions {
@@ -65,10 +71,10 @@ func probeTLS13Cipher(target Target, ip string, suite uint16, timeout time.Durat
 		}
 	}
 	if err := client.ApplyPreset(&spec); err != nil {
-		return false
+		return false, err
 	}
 	if err := client.HandshakeContext(ctx); err != nil {
-		return false
+		return false, err
 	}
-	return client.ConnectionState().CipherSuite == suite
+	return client.ConnectionState().CipherSuite == suite, nil
 }

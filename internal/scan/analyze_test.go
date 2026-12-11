@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"os"
 	"testing"
@@ -142,6 +143,38 @@ func TestAnalyzeSelfSignedCertificate(t *testing.T) {
 	}
 	if !certificate.SelfSigned || certificate.Trusted {
 		t.Fatalf("expected untrusted self-signed certificate: %#v", certificate)
+	}
+}
+
+func TestAssembleUsesPrecomputedCertificate(t *testing.T) {
+	response := &clients.Response{
+		VersionEnum:         []string{"tls12"},
+		CertificateResponse: &clients.CertificateResponse{Certificate: "not a PEM certificate"},
+	}
+	precomputed := &Certificate{Subject: "CN=precomputed", SelfSigned: true}
+	result := assemble(Target{Host: "example.test", Port: "443"}, response, precomputed, nil, time.Second)
+	if result.Error != "" {
+		t.Fatalf("assemble reported error %q, want none (certificate analysis must not re-run)", result.Error)
+	}
+	if result.Certificate != precomputed {
+		t.Fatalf("assemble did not use precomputed certificate: %#v", result.Certificate)
+	}
+	if result.Summary.CertificateFailures != 1 {
+		t.Fatalf("CertificateFailures = %d, want 1 for self-signed precomputed certificate", result.Summary.CertificateFailures)
+	}
+
+	result = assemble(Target{Host: "example.test", Port: "443"}, response, nil, errors.New("boom"), time.Second)
+	if result.Error != "certificate analysis failed: boom" {
+		t.Fatalf("assemble Error = %q, want precomputed certificate error", result.Error)
+	}
+	if result.Certificate != nil {
+		t.Fatalf("assemble set certificate on error path: %#v", result.Certificate)
+	}
+
+	noCertResponse := &clients.Response{VersionEnum: []string{"tls12"}}
+	result = assemble(Target{Host: "example.test", Port: "443"}, noCertResponse, precomputed, errors.New("boom"), time.Second)
+	if result.Certificate != nil || result.Error != "" {
+		t.Fatalf("assemble must ignore certificate data when CertificateResponse is nil: %#v", result)
 	}
 }
 

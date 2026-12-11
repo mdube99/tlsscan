@@ -21,6 +21,7 @@ type config struct {
 	port              string
 	sni               string
 	timeout           time.Duration
+	concurrency       int
 	cipherConcurrency int
 	caFile            string
 	jsonOutput        bool
@@ -64,33 +65,22 @@ func run(args []string) int {
 
 	scanOptions := scan.Options{
 		Timeout:           cfg.timeout,
-		Concurrency:       1,
+		Concurrency:       cfg.concurrency,
 		CipherConcurrency: cfg.cipherConcurrency,
 		CAFile:            cfg.caFile,
 	}
-	results := make([]scan.Result, 0, len(targets))
+	results := scan.Run(targets, scanOptions)
 
 	if cfg.jsonOutput {
-		for _, target := range targets {
-			results = append(results, scan.Run([]scan.Target{target}, scanOptions)...)
-		}
 		if err := report.WriteJSON(os.Stdout, results); err != nil {
 			fmt.Fprintln(os.Stderr, "error writing JSON:", err)
 			return 3
 		}
 	} else {
 		reporter := report.NewTerminal(os.Stdout, cfg.noColor, cfg.showAllCiphers)
-		for _, target := range targets {
-			if err := reporter.Begin(target); err != nil {
-				fmt.Fprintln(os.Stderr, "error writing terminal report:", err)
-				return 3
-			}
-			result := scan.Run([]scan.Target{target}, scanOptions)[0]
-			results = append(results, result)
-			if err := reporter.WriteResult(result); err != nil {
-				fmt.Fprintln(os.Stderr, "error writing terminal report:", err)
-				return 3
-			}
+		if err := reporter.Write(results); err != nil {
+			fmt.Fprintln(os.Stderr, "error writing terminal report:", err)
+			return 3
 		}
 	}
 
@@ -120,7 +110,8 @@ func parseFlags(args []string) (config, []string, error) {
 	flags.StringVar(&cfg.port, "p", "443", "default target port")
 	flags.StringVar(&cfg.sni, "sni", "", "override TLS server name")
 	flags.DurationVar(&cfg.timeout, "timeout", 5*time.Second, "timeout per TLS operation")
-	flags.IntVar(&cfg.cipherConcurrency, "cipher-concurrency", 10, "cipher probes per target")
+	flags.IntVar(&cfg.concurrency, "concurrency", 16, "targets scanned in parallel")
+	flags.IntVar(&cfg.cipherConcurrency, "cipher-concurrency", 200, "maximum concurrent cipher probes per target")
 	flags.StringVar(&cfg.caFile, "ca-file", "", "additional trusted CA bundle")
 	flags.BoolVar(&cfg.jsonOutput, "json", false, "write JSON to stdout")
 	flags.StringVar(&cfg.outputFile, "output", "", "also write JSON to file")
@@ -142,6 +133,9 @@ func parseFlags(args []string) (config, []string, error) {
 	}
 	if cfg.timeout < time.Second {
 		return cfg, nil, errors.New("timeout must be at least 1s")
+	}
+	if cfg.concurrency < 1 {
+		return cfg, nil, errors.New("concurrency must be at least 1")
 	}
 	if cfg.cipherConcurrency < 1 {
 		return cfg, nil, errors.New("cipher concurrency must be at least 1")
