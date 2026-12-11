@@ -18,6 +18,7 @@ type Options struct {
 	Concurrency       int
 	CipherConcurrency int
 	CAFile            string
+	VulnScan          bool
 }
 
 type resolvedAddress struct {

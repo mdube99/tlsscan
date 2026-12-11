@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"tls-scan/internal/scan"
+	"tls-scan/internal/vuln"
 
 	"golang.org/x/term"
 )
@@ -168,6 +169,13 @@ func (terminal *Terminal) writeResult(result scan.Result) {
 		}
 	}
 
+	if len(result.Vulnerabilities) > 0 {
+		terminal.heading("VULNERABILITIES")
+		for _, finding := range result.Vulnerabilities {
+			terminal.vulnRow(finding)
+		}
+	}
+
 	terminal.heading("SUMMARY")
 	parts := []string{
 		plural(result.Summary.CertificateFailures, "certificate failure"),
@@ -280,6 +288,27 @@ func (terminal *Terminal) statusRow(status, label, value string) {
 		return
 	}
 	fmt.Fprintf(terminal.writer, "%s %-13s %s\n", formatted, label, value)
+}
+
+func (terminal *Terminal) vulnRow(finding vuln.Finding) {
+	label := "N/A"
+	formatted := terminal.style(dim) + fmt.Sprintf("%-6s", label) + terminal.style(reset)
+	switch finding.Status {
+	case "vulnerable":
+		label = "VULN"
+		formatted = terminal.bad(fmt.Sprintf("%-6s", label))
+	case "not_vulnerable":
+		label = "OK"
+		formatted = terminal.good(fmt.Sprintf("%-6s", label))
+	case "not_tested":
+		label = "N/A"
+		formatted = terminal.style(dim) + fmt.Sprintf("%-6s", label) + terminal.style(reset)
+	}
+	detail := ""
+	if finding.Detail != "" {
+		detail = ": " + finding.Detail
+	}
+	fmt.Fprintf(terminal.writer, "%s %s%s\n", formatted, finding.Name, detail)
 }
 
 func (terminal *Terminal) certificateStatus(label string, failed bool, message string) {

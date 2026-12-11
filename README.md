@@ -77,6 +77,26 @@ Protocol rows use explicit statuses:
 - `SUPPORTED ... LEGACY` in red for SSL 3.0, TLS 1.0, and TLS 1.1
 - `UNSUPPORTED` in dim text when a version is not detected
 
+## Vulnerability checks
+
+With `--vulns` (the default), `tlsscan` also runs TLS vulnerability
+probes and reports them in a `VULNERABILITIES` section (and in the JSON
+`vulnerabilities` field). Implemented checks are Heartbleed, CCS
+injection, CRIME, DROWN/SSLv2, secure renegotiation, Fallback SCSV,
+BEAST, POODLE, SWEET32, RC4, FREAK, LOGJAM (including DH modulus size),
+Winshock, NULL/anonymous ciphers, 3DES/IDEA ciphers, and LUCKY13
+potential (CBC with TLS 1.0/1.1; the statistical oracle itself is not
+executed). ROBOT, ticketbleed, client-initiated renegotiation, and
+BREACH are reported as not_tested rather than silently omitted.
+
+The raw probes run concurrently with the TLS scan, so they add little
+time. This is not full `testssl.sh` parity: only the checks listed
+above are performed, and the report only describes checks the scanner
+actually performs.
+
+Disable vulnerability probing with `--vulns=false` to restore the
+previous output without a `vulnerabilities` field or section.
+
 ## Performance
 
 - `--concurrency` (default 16): targets scanned in parallel.

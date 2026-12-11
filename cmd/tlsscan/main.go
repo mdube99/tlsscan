@@ -29,6 +29,7 @@ type config struct {
 	noColor           bool
 	showAllCiphers    bool
 	showVersion       bool
+	vulns             bool
 }
 
 func main() {
@@ -68,6 +69,7 @@ func run(args []string) int {
 		Concurrency:       cfg.concurrency,
 		CipherConcurrency: cfg.cipherConcurrency,
 		CAFile:            cfg.caFile,
+		VulnScan:          cfg.vulns,
 	}
 	results := scan.Run(targets, scanOptions)
 
@@ -119,6 +121,7 @@ func parseFlags(args []string) (config, []string, error) {
 	flags.BoolVar(&cfg.noColor, "no-color", false, "disable terminal colors")
 	flags.BoolVar(&cfg.showAllCiphers, "show-all-ciphers", false, "list every accepted cipher")
 	flags.BoolVar(&cfg.showVersion, "version", false, "show version")
+	flags.BoolVar(&cfg.vulns, "vulns", true, "run TLS vulnerability probes")
 
 	flags.Usage = func() {
 		fmt.Fprintln(flags.Output(), "Usage: tlsscan [options] host[:port] ...")

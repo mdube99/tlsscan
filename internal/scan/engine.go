@@ -14,6 +14,8 @@ import (
 	ctls "github.com/projectdiscovery/tlsx/pkg/tlsx/tls"
 	ztls "github.com/projectdiscovery/tlsx/pkg/tlsx/ztls"
 	zcrypto "github.com/zmap/zcrypto/tls"
+
+	"tls-scan/internal/vuln"
 )
 
 const (
@@ -79,6 +81,15 @@ func (e *engine) scanTarget(target Target) Result {
 		return failedResult(target, resolved.err, time.Since(started))
 	}
 	ip := resolved.ip
+
+	// Vulnerability probes share no state with the engine (which scans
+	// targets concurrently), so the target is passed through locally.
+	var raw *vuln.RawScan
+	var vulnTarget vuln.Target
+	if e.options.VulnScan {
+		vulnTarget = vuln.Target{Host: target.Host, IP: ip, Port: target.Port, SNI: target.SNI, Timeout: e.options.Timeout}
+		raw = vuln.StartRaw(vulnTarget)
+	}
 
 	ctlsCh := make(chan baseOutcome, 1)
 	ztlsCh := make(chan baseOutcome, 1)
@@ -197,6 +208,15 @@ func (e *engine) scanTarget(target Target) Result {
 		primary = ztlsOutcome.resp
 	}
 
+	var fallbackCh chan vuln.Finding
+	if raw != nil {
+		fallbackCh = make(chan vuln.Finding, 1)
+		maxVersion := strings.ToLower(primary.Version)
+		go func(version string) {
+			fallbackCh <- vuln.FallbackProbe(vulnTarget, version)
+		}(maxVersion)
+	}
+
 	type certificateResult struct {
 		cert *Certificate
 		err  error
@@ -237,6 +257,45 @@ func (e *engine) scanTarget(target Target) Result {
 
 	detected := mergeDetectedVersions(ctlsUsable, ctlsOutcome.resp, ztlsUsable, ztlsOutcome.resp, versionsByBackend)
 
+	var vulnerabilities []vuln.Finding
+	if raw != nil {
+		evidence := vuln.Evidence{Versions: detected, Ciphers: ciphersByVersion}
+
+		var logjamCh chan vuln.Finding
+		if suite, version, ok := strongestDHESuite(ciphersByVersion); ok {
+			logjamCh = make(chan vuln.Finding, 1)
+			go func(suite, version string) {
+				logjamCh <- vuln.LogjamProbe(vulnTarget, suite, version)
+			}(suite, version)
+		}
+
+		derived := vuln.Derive(evidence)
+		rawFindings := raw.Wait()
+
+		var fallback vuln.Finding
+		hasFallback := false
+		if fallbackCh != nil {
+			fallback = <-fallbackCh
+			hasFallback = true
+		}
+
+		var logjam vuln.Finding
+		if logjamCh != nil {
+			logjam = <-logjamCh
+		} else {
+			logjam = vuln.Finding{
+				ID:       "logjam",
+				Name:     "LOGJAM",
+				Status:   "not_vulnerable",
+				Severity: "medium",
+				Detail:   "no DHE suites",
+				CVE:      "CVE-2015-4000",
+			}
+		}
+
+		vulnerabilities = mergeVulnFindings(rawFindings, fallback, hasFallback, derived, logjam)
+	}
+
 	groups := make([]clients.TlsCiphers, 0, len(detected)+1)
 	for _, version := range detected {
 		groups = append(groups, clients.TlsCiphers{
@@ -261,7 +320,67 @@ func (e *engine) scanTarget(target Target) Result {
 		certificate = certResult.cert
 		certificateErr = certResult.err
 	}
-	return assemble(target, primary, certificate, certificateErr, time.Since(started))
+	result := assemble(target, primary, certificate, certificateErr, time.Since(started))
+	result.Vulnerabilities = vulnerabilities
+	return result
+}
+
+// strongestDHESuite returns the first accepted non-EXPORT DHE suite,
+// preferring tls12, then tls11, then tls10. PSK, ANON, and DSS suites are
+// excluded.
+func strongestDHESuite(ciphersByVersion map[string][]string) (string, string, bool) {
+	for _, version := range []string{"tls12", "tls11", "tls10"} {
+		for _, name := range ciphersByVersion[version] {
+			upper := strings.ToUpper(name)
+			if !strings.Contains(upper, "DHE") {
+				continue
+			}
+			excluded := false
+			for _, marker := range []string{"EXPORT", "PSK", "ANON", "DSS"} {
+				if strings.Contains(upper, marker) {
+					excluded = true
+					break
+				}
+			}
+			if !excluded {
+				return name, version, true
+			}
+		}
+	}
+	return "", "", false
+}
+
+// mergeVulnFindings merges findings without duplicate IDs in the order:
+// raw findings, fallback finding, then derived findings. A vulnerable
+// LOGJAM probe result replaces the derived logjam entry; otherwise the
+// derived entry is kept.
+func mergeVulnFindings(rawFindings []vuln.Finding, fallback vuln.Finding, hasFallback bool, derived []vuln.Finding, logjam vuln.Finding) []vuln.Finding {
+	seen := make(map[string]struct{})
+	var merged []vuln.Finding
+	add := func(finding vuln.Finding) {
+		if _, exists := seen[finding.ID]; exists {
+			return
+		}
+		seen[finding.ID] = struct{}{}
+		merged = append(merged, finding)
+	}
+	for _, finding := range rawFindings {
+		add(finding)
+	}
+	if hasFallback {
+		add(fallback)
+	}
+	for _, finding := range derived {
+		if finding.ID == "logjam" && logjam.Status == "vulnerable" {
+			add(logjam)
+			continue
+		}
+		add(finding)
+	}
+	if logjam.Status == "vulnerable" {
+		add(logjam)
+	}
+	return merged
 }
 
 // shouldSpeculate reports whether speculative cipher enumeration is safe

@@ -31,4 +31,7 @@ func TestConcurrencyDefaultsAndValidation(t *testing.T) {
 	if cfg.cipherConcurrency != 200 {
 		t.Fatalf("cipher concurrency = %d, want 200", cfg.cipherConcurrency)
 	}
+	if !cfg.vulns {
+		t.Fatalf("vulns default = false, want true")
+	}
 }

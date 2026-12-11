@@ -1,6 +1,10 @@
 package scan
 
-import "time"
+import (
+	"time"
+
+	"tls-scan/internal/vuln"
+)
 
 type Target struct {
 	Host string `json:"host"`
@@ -55,18 +59,19 @@ type Summary struct {
 }
 
 type Result struct {
-	SchemaVersion     string        `json:"schema_version"`
-	Target            Target        `json:"target"`
-	IP                string        `json:"ip,omitempty"`
-	TLSConnection     string        `json:"tls_connection,omitempty"`
-	NegotiatedVersion string        `json:"negotiated_version,omitempty"`
-	NegotiatedCipher  string        `json:"negotiated_cipher,omitempty"`
-	Protocols         []Protocol    `json:"protocols,omitempty"`
-	Ciphers           []Cipher      `json:"ciphers,omitempty"`
-	Certificate       *Certificate  `json:"certificate,omitempty"`
-	Summary           Summary       `json:"summary"`
-	Limitations       []string      `json:"limitations,omitempty"`
-	Duration          time.Duration `json:"-"`
-	DurationMS        int64         `json:"duration_ms"`
-	Error             string        `json:"error,omitempty"`
+	SchemaVersion     string         `json:"schema_version"`
+	Target            Target         `json:"target"`
+	IP                string         `json:"ip,omitempty"`
+	TLSConnection     string         `json:"tls_connection,omitempty"`
+	NegotiatedVersion string         `json:"negotiated_version,omitempty"`
+	NegotiatedCipher  string         `json:"negotiated_cipher,omitempty"`
+	Protocols         []Protocol     `json:"protocols,omitempty"`
+	Ciphers           []Cipher       `json:"ciphers,omitempty"`
+	Certificate       *Certificate   `json:"certificate,omitempty"`
+	Vulnerabilities   []vuln.Finding `json:"vulnerabilities,omitempty"`
+	Summary           Summary        `json:"summary"`
+	Limitations       []string       `json:"limitations,omitempty"`
+	Duration          time.Duration  `json:"-"`
+	DurationMS        int64          `json:"duration_ms"`
+	Error             string         `json:"error,omitempty"`
 }

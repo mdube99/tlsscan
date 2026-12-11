@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"tls-scan/internal/scan"
+	"tls-scan/internal/vuln"
 )
 
 func TestTerminalReportWithoutColor(t *testing.T) {
@@ -60,6 +61,57 @@ func TestTerminalReportWithoutColor(t *testing.T) {
 	}
 	if strings.Contains(got, progressMessage) {
 		t.Fatalf("redirected output contains transient progress text:\n%s", got)
+	}
+}
+
+func TestTerminalReportVulnerabilities(t *testing.T) {
+	var output bytes.Buffer
+	reporter := NewTerminal(&output, true, false)
+	if err := reporter.Write([]scan.Result{{
+		SchemaVersion:     "1.0",
+		Target:            scan.Target{Host: "example.test", Port: "443", SNI: "example.test"},
+		IP:                "192.0.2.1",
+		NegotiatedVersion: "TLS 1.2",
+		NegotiatedCipher:  "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+		Protocols: []scan.Protocol{
+			{Name: "TLS 1.2", Detected: true, CipherCoverage: "observed"},
+		},
+		Certificate: &scan.Certificate{
+			Subject: "CN=example.test", Issuer: "CN=Test Root", NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), Trusted: true,
+		},
+		Vulnerabilities: []vuln.Finding{
+			{ID: "heartbleed", Name: "Heartbleed", Status: "vulnerable", Severity: "critical", Detail: "heartbeat response received", CVE: "CVE-2014-0160"},
+			{ID: "beast", Name: "BEAST", Status: "not_vulnerable", Severity: "medium", CVE: "CVE-2011-3389"},
+			{ID: "robot", Name: "ROBOT", Status: "not_tested", Severity: "high", Detail: "not implemented yet", CVE: "CVE-2017-13099"},
+		},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	got := output.String()
+	if strings.Contains(got, "\x1b[") {
+		t.Fatal("no-color output contains ANSI escapes")
+	}
+	for _, want := range []string{
+		"VULNERABILITIES",
+		"VULN",
+		"Heartbleed",
+		"heartbeat response received",
+		"OK",
+		"BEAST",
+		"N/A",
+		"ROBOT",
+		"not implemented yet",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("output missing %q:\n%s", want, got)
+		}
+	}
+	certIndex := strings.Index(got, "CERTIFICATE")
+	vulnIndex := strings.Index(got, "VULNERABILITIES")
+	summaryIndex := strings.Index(got, "SUMMARY")
+	if !(certIndex < vulnIndex && vulnIndex < summaryIndex) {
+		t.Fatalf("VULNERABILITIES section is not between CERTIFICATE and SUMMARY:\n%s", got)
 	}
 }
 
